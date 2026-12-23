@@ -6,7 +6,9 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -38,7 +40,10 @@ func (m *manager) Run() {
 	}
 	defer mu.Unlock()
 
-	signal := make(chan struct{})
+	ch := make(chan struct{})
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
 	m.routers.Range(func(key, value any) bool {
 		var (
@@ -56,11 +61,10 @@ func (m *manager) Run() {
 
 		for idx := range bufferSize {
 			pid := fmt.Sprintf("%s-%d", name, idx)
-			go router.Produce(buffer, signal)
+			go router.Produce(buffer, ch)
 
 			go func() {
 				for event := range buffer {
-					ctx := context.Background()
 					ctx, cancel := context.WithTimeout(ctx, timeout)
 					ctx = WithContext(ctx, Context{
 						HandlerName: name,
@@ -96,7 +100,7 @@ func (m *manager) Run() {
 					}
 
 					if err := router.Commit(status, event); err != nil {
-						signal <- struct{}{}
+						ch <- struct{}{}
 					}
 
 					close(done)
@@ -108,5 +112,5 @@ func (m *manager) Run() {
 		return true
 	})
 
-	<-signal
+	<-ch
 }
