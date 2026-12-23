@@ -24,6 +24,24 @@ const (
 	ProcessStatusPanic
 )
 
+// String retorna a representação textual do status, útil para logs e métricas.
+func (s ProcessStatus) String() string {
+	switch s {
+	case ProcessStatusIgnore:
+		return "ignore"
+	case ProcessStatusTimeout:
+		return "timeout"
+	case ProcessStatusSuccess:
+		return "success"
+	case ProcessStatusFailure:
+		return "failure"
+	case ProcessStatusPanic:
+		return "panic"
+	default:
+		return "unknown"
+	}
+}
+
 type Router interface {
 	Handle() HandlerFunction
 	BufferSize() int
