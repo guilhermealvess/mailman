@@ -93,6 +93,75 @@ func main() {
 }
 ```
 
+## 🔄 Adaptador Redis Streams
+
+O pacote `redisstream` implementa um `Router` consumindo mensagens de Redis Streams através de **consumer groups**, com semântica **at-least-once**:
+
+- Mensagens são lidas com `XREADGROUP` (`>`) e distribuídas entre os workers do manager;
+- Em sucesso (`ProcessStatusSuccess` ou `ProcessStatusIgnore`), a mensagem é confirmada com `XACK`;
+- Em falha (`ProcessStatusFailure`, `ProcessStatusTimeout` ou `ProcessStatusPanic`), a mensagem permanece pendente no PEL e um reclaimer interno a reprocessa via `XAUTOCLAIM` após o tempo de ociosidade configurado;
+- Mensagens que excedem o limite de tentativas vão para a **dead letter stream** (opcional) e são confirmadas;
+- O consumer group é criado automaticamente no `New` (`XGROUP CREATE MKSTREAM`), e o nome do consumer é único por processo, permitindo múltiplas réplicas consumindo a mesma stream.
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"time"
+
+	"github.com/guilhermealvess/mailman"
+	"github.com/guilhermealvess/mailman/redisstream"
+	"github.com/redis/go-redis/v9"
+)
+
+type Notification struct {
+	UserID  int    `json:"user_id"`
+	Message string `json:"message"`
+}
+
+func main() {
+	client := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
+
+	router, err := redisstream.New(
+		client,
+		"notifications",      // stream
+		"notification-group", // consumer group
+		func(ctx context.Context, event mailman.Event) error {
+			var notif Notification
+			if err := event.Bind(&notif); err != nil {
+				return err
+			}
+			log.Printf("Notificação para User %d: %s", notif.UserID, notif.Message)
+			return nil
+		},
+		redisstream.WithBufferSize(10),              // workers
+		redisstream.WithMaxRetries(5),               // tentativas antes da dead letter
+		redisstream.WithReclaimIdle(30*time.Second), // tempo ocioso para reprocessar
+		redisstream.WithDeadLetter("notifications-dlq"), // dead letter stream
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer router.Close()
+
+	manager := mailman.New()
+	manager.Register("notification-service", router)
+
+	// Publicação de mensagens na stream
+	if err := router.Publish(context.Background(), Notification{
+		UserID:  1, Message: "Bem-vindo ao Mailman!",
+	}); err != nil {
+		log.Printf("publish: %v", err)
+	}
+
+	manager.Run()
+}
+```
+
+> 💡 Os payloads são armazenados em um campo da mensagem (padrão `payload`, configurável via `WithPayloadField`) serializados em JSON. O adapter inclui também o método `Publish` para produzir mensagens no mesmo formato.
+
 ## 🤝 Contribuindo
 
 Contribuições são super bem-vindas! Se você tiver uma ideia de melhoria, correção de bug ou implementação de um novo adaptador (Router), sinta-se à vontade para abrir uma **Issue** ou enviar um **Pull Request**.
