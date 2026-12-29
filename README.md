@@ -162,6 +162,75 @@ func main() {
 
 > 💡 Os payloads são armazenados em um campo da mensagem (padrão `payload`, configurável via `WithPayloadField`) serializados em JSON. O adapter inclui também o método `Publish` para produzir mensagens no mesmo formato.
 
+## ☁️ Adaptador Cloudflare Queues
+
+O pacote `cfqueues` implementa um `Router` consumindo mensagens de Cloudflare Queues via **HTTP Pull** (qualquer infraestrutura fora de Workers), usando apenas `net/http` — sem dependências externas:
+
+- Um único loop faz **short polling** em `/messages/pull` com backoff adaptativo quando a fila está ociosa (a Cloudflare não faz long polling);
+- Em sucesso (`ProcessStatusSuccess` ou `ProcessStatusIgnore`), a mensagem é confirmada em `/messages/ack`;
+- Em falha (`ProcessStatusFailure`, `ProcessStatusTimeout` ou `ProcessStatusPanic`), a mensagem é marcada para **retry explícito** com `delay_seconds` exponencial, até `WithMaxRetries`;
+- Mensagens que excedem o limite vão para uma **fila dead letter** (opcional, via `WithDeadLetter`) e são confirmadas;
+- Corpos `json`/`bytes` chegam em base64 e são decodificados automaticamente pelo `Event`;
+- O `ack` é retentado em falhas transitórias (é idempotente na Cloudflare); o `pull` nunca é retentado.
+
+**Pré-requisitos:** habilite o consumidor HTTP na fila (`npx wrangler queues consumer http add $QUEUE_NAME`) e crie um API token com as permissões `queues#read` e `queues#write`.
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"time"
+
+	"github.com/guilhermealvess/mailman"
+	"github.com/guilhermealvess/mailman/cfqueues"
+)
+
+type Notification struct {
+	UserID  int    `json:"user_id"`
+	Message string `json:"message"`
+}
+
+func main() {
+	router, err := cfqueues.New(
+		cfqueues.DefaultHTTPClient(), // ou injete um *http.Client instrumentado (OTel, logs)
+		"account-id",
+		"queue-id",
+		"api-token",
+		func(ctx context.Context, event mailman.Event) error {
+			var notif Notification
+			if err := event.Bind(&notif); err != nil {
+				return err
+			}
+			log.Printf("Notificação para User %d: %s", notif.UserID, notif.Message)
+			return nil
+		},
+		cfqueues.WithBufferSize(10),
+		cfqueues.WithMaxRetries(5),
+		cfqueues.WithVisibilityTimeout(time.Minute),
+		cfqueues.WithDeadLetter("notifications-dlq"),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer router.Close()
+
+	manager := mailman.New()
+	manager.Register("notification-service", router)
+
+	if err := router.Publish(context.Background(), Notification{
+		UserID: 1, Message: "Bem-vindo ao Mailman!",
+	}); err != nil {
+		log.Printf("publish: %v", err)
+	}
+
+	manager.Run()
+}
+```
+
+> ⚠️ A semântica é **at-least-once**: o `visibility_timeout` deve ser maior que o timeout de processamento (`WithTimeout`) e handlers devem ser idempotentes — leases expirados são reentregues pela Cloudflare (acks tardios ainda são aceitos). `WithMaxRetries` deve ser ≤ `max_retries` configurado na fila, senão a Cloudflare descarta a mensagem antes do dead letter.
+
 ## 🤝 Contribuindo
 
 Contribuições são super bem-vindas! Se você tiver uma ideia de melhoria, correção de bug ou implementação de um novo adaptador (Router), sinta-se à vontade para abrir uma **Issue** ou enviar um **Pull Request**.
